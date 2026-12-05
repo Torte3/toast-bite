@@ -13,6 +13,7 @@ const rng = seed => () => (seed = seed * 16807 % 2147483647) / 2147483647;
 const trace = (c, pts, ox = 0, oy = 0) => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x - ox, y - oy) : c.moveTo(x - ox, y - oy)); c.closePath(); };
 const loadImage = src => new Promise((ok, ng) => Object.assign(new Image(), {onload(){ ok(this); }, onerror: () => ng(src), src}));
 const loadImg = name => loadImage(`img/${name}.webp`);
+const memo = (key, fn) => { let k, v; return x => { const nk = key(x); if(nk !== k){ k = nk; v = fn(x); } return v; }; };
 const loadJson = url => fetch(url).then(r => r.ok ? r.json() : Promise.reject(url));
 
 const cv = $('cv'), ctx = cv.getContext('2d'), dpr = devicePixelRatio || 1;
@@ -47,7 +48,7 @@ async function loadBreads(){
 }
 
 // 皿の上の、いま食べているトースト
-const toast = {bread: null, cv: canvas(1, 1), x: 0, y: 0, gw: 0, gh: 0, grid: null, total: 0, rest: 0, bites: 0, weight: null, baseW: 0, shownAt: 0, shake: 0};
+const toast = {bread: null, cv: canvas(1, 1), ver: 0, x: 0, y: 0, gw: 0, gh: 0, grid: null, total: 0, rest: 0, bites: 0, weight: null, baseW: 0, shownAt: 0, shake: 0};
 const tctx = toast.cv.getContext('2d', {willReadFrequently: true});
 
 function pickBread(){
@@ -67,6 +68,23 @@ function rebuildGrid(){
   const cells = opaqueCells(toast.cv);
   for(const i of cells) toast.grid[i] = 1;
   toast.rest = cells.length;
+  toast.ver++;
+}
+// かじった範囲（トーストの画素の座標）のマスだけ、画素を読み直して消す
+function regrid(x0, y0, x1, y1){
+  const t = toast, w = t.cv.width, h = t.cv.height;
+  const gx0 = Math.max(0, Math.floor(x0 / G)), gy0 = Math.max(0, Math.floor(y0 / G));
+  const gx1 = Math.min(t.gw - 1, Math.floor(x1 / G)), gy1 = Math.min(t.gh - 1, Math.floor(y1 / G));
+  if(gx1 < gx0 || gy1 < gy0) return;
+  const px0 = gx0 * G, py0 = gy0 * G, pw = Math.min(w, gx1 * G + 2) - px0, ph = Math.min(h, gy1 * G + 2) - py0;
+  const d = tctx.getImageData(px0, py0, pw, ph).data;
+  for(let gy = gy0; gy <= gy1; gy++) for(let gx = gx0; gx <= gx1; gx++){
+    const i = gy * t.gw + gx;
+    if(!t.grid[i]) continue;
+    const px = Math.min(w - 1, gx * G + 1) - px0, py = Math.min(h - 1, gy * G + 1) - py0;
+    if(d[(py * pw + px) * 4 + 3] <= 100){ t.grid[i] = 0; t.rest--; }
+  }
+  t.ver++;
 }
 function resetToast(bread = pickBread(), bitten = null, bites = 0){
   const t = toast;
@@ -125,7 +143,8 @@ function countIn(cx, cy, rad){
   }
   return {hit, all};
 }
-function judge(p){
+const judge = memo(p => `${p.x},${p.y},${toast.ver},${mouthR()},${save.grit}`, judgeAt);
+function judgeAt(p){
   const F = FACE_R, d = MOUTH_R * .3 + F;
   let best = null;
   for(let i = 0; i < DIRS; i++){
@@ -137,7 +156,8 @@ function judge(p){
   return best;
 }
 // パンの上を押したら、一番近いパンのふちへ寄せる
-function snap(p){
+const snap = memo(p => `${p.x},${p.y},${toast.ver}`, snapAt);
+function snapAt(p){
   if(!cell(p.x, p.y)) return p;
   return closest(p, (gx, gy, visit) => {
     for(const [dx, dy] of DIR4) if(!cellAt(gx + dx, gy + dy)) visit(toast.x + (gx + .5 + dx * .5) * G, toast.y + (gy + .5 + dy * .5) * G);
@@ -175,8 +195,11 @@ function bite(p){
     const [x, y] = pts[rand() * pts.length | 0];
     crumb(x, y, (rand() - .5) * 3 - j.dir.x * .5, (rand() - .5) * 3 - j.dir.y * .5);
   }
-  const prev = t.grid;
-  t.bites++; save.bites++; rebuildGrid(); eatIslands();
+  const prev = t.grid.slice();
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for(const [x, y] of pts){ x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  t.bites++; save.bites++;
+  regrid(x0 - t.x - 4, y0 - t.y - 4, x1 - t.x + 4, y1 - t.y + 4); eatIslands();
   const done = t.rest / t.total < upVal('bold') / 100;
   let k = 0, cells = 0;
   for(let i = 0; i < prev.length; i++) if(prev[i] && (!t.grid[i] || done)){ k += t.weight[i]; cells++; }
@@ -213,7 +236,7 @@ function eatIslands(){
     let cx = 0, cy = 0;
     for(const i of cells){
       const x = i % t.gw, y = i / t.gw | 0;
-      tctx.clearRect(x * G - 1, y * G - 1, G + 2, G + 2); t.grid[i] = 0; t.rest--;
+      tctx.clearRect(x * G - 1, y * G - 1, G + 2, G + 2); t.grid[i] = 0; t.rest--; t.ver++;
       cx += x; cy += y;
     }
     for(let n = 0; n < 6; n++) crumb(t.x + cx / cells.length * G, t.y + cy / cells.length * G, (rand() - .5) * 4, (rand() - .5) * 4);
@@ -271,13 +294,13 @@ const playSparkle = tier => playNotes([1568, 2093, 2637].slice(0, tier + 1), .06
 const playLevelUp = () => playNotes([523, 659, 784, 1047], .07, .25, .6);
 
 const CUP_POS = {x: 40, y: 470}, CUP_ROT = Math.PI * .75;
-const COFFEE_COLOR = {glow: '255,190,70', shadow: 'rgba(50,28,10,.45)', track: 'rgba(246,234,214,.85)', bar: '#4a2814', timer: '#fbf6ea', timerEdge: '#3a2a1c', steam: '255,255,255'};
+const COFFEE_COLOR = {glow: '255,190,70', shadow: 'rgba(50,28,10,.45)', track: 'rgba(246,234,214,.85)', bar: '#4a2814', timer: '#fbf6ea', timerEdge: '#3a2a1c'};
 const effectMs = () => UPS.wake.effect * 1000;
 const refillMs = () => upVal('wake') * 1000;
 let cup = null;
-Promise.all([loadJson('img/cup.json'), loadImg('cup_empty'), loadImg('cup_liquid')]).then(([geo, empty, liquid]) => {
+Promise.all([loadJson('img/cup.json'), loadImg('cup_empty'), loadImg('cup_liquid'), loadImg('steam')]).then(([geo, empty, liquid, steamImg]) => {
   const s = 360 * 8.5 / 11.5 / (2 * geo.rOut);  // トースト（幅360px）を11.5cm、マグの外径を8.5cmとみなす
-  cup = {geo, empty, liquid, s, r: geo.rOut * s};
+  cup = {geo, empty, liquid, steam: steamImg, s, r: geo.rOut * s};
 });
 let fullAt = -1e9;
 const cupReady = () => save.wake && cup;
@@ -379,10 +402,10 @@ function drawSteam(){
   for(const p of steam){
     const t = p.life / p.max, a = Math.sin(Math.PI * Math.min(1, t * 1.6)) * (1 - t) * (p.full ? .13 : .07);
     const {x, y: y0} = cupToWorld(p.u, p.v), y = y0 - p.life * .006, r = p.r * cup.s * 2.2;
-    const grd = ctx.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, `rgba(${COFFEE_COLOR.steam},${a})`); grd.addColorStop(.6, `rgba(${COFFEE_COLOR.steam},${a * .45})`); grd.addColorStop(1, `rgba(${COFFEE_COLOR.steam},0)`);
-    ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+    ctx.globalAlpha = a;
+    ctx.drawImage(cup.steam, x - r, y - r, 2 * r, 2 * r);
   }
+  ctx.globalAlpha = 1;
 }
 function coffeeStatus(){
   if(!save.wake) return '置いていない';
@@ -475,17 +498,24 @@ function setLines(el){
 }
 const fitPaper = () => $('paper').style.zoom = Math.min(1, (innerHeight - 100) / 944, (innerWidth - 20) / 640);
 addEventListener('resize', fitPaper);
+let shopKey = '';
 function renderShop(){
-  const el = $('shop');
-  el.innerHTML = '<div class="cap">強化</div>';
-  for(const [key, u] of Object.entries(UPS)){
+  const rows = Object.entries(UPS).map(([key, u]) => {
     const lv = save[key], max = u.cost.length, maxed = lv >= max, cost = u.cost[lv], once = max === 1;
-    const b = document.createElement('button');
-    b.className = 'up' + (maxed ? ' done' : '');
-    b.disabled = maxed || save.kcal < cost;
     const price = maxed ? (once ? '習得済み' : 'MAX') : fmt(cost) + '<small>kcal</small>';
     const desc = lv === 0 && u.intro ? u.intro.replace('{effect}', u.effect) : once ? u.label : `${u.label} ${num(upText(u, lv))}` + (maxed ? '' : ` → ${num(upText(u, lv + 1))}`);
-    b.innerHTML = `<div class="row"><span class="name">${u.name}</span>${once ? '' : `<span class="lv">Lv${lv}</span>`}<span class="dots"></span><span class="price num">${price}</span></div><div class="desc">${desc}</div>`;
+    return {key, cost, maxed, disabled: maxed || save.kcal < cost, html: `<div class="row"><span class="name">${u.name}</span>${once ? '' : `<span class="lv">Lv${lv}</span>`}<span class="dots"></span><span class="price num">${price}</span></div><div class="desc">${desc}</div>`};
+  });
+  const k = JSON.stringify(rows);
+  if(k === shopKey) return;
+  shopKey = k;
+  const el = $('shop');
+  el.innerHTML = '<div class="cap">強化</div>';
+  for(const {key, cost, maxed, disabled, html} of rows){
+    const b = document.createElement('button');
+    b.className = 'up' + (maxed ? ' done' : '');
+    b.disabled = disabled;
+    b.innerHTML = html;
     b.onclick = () => { save.kcal -= cost; save[key]++; playLevelUp(); store(); updateHud(); };
     el.appendChild(b);
   }
