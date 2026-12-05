@@ -5,7 +5,7 @@ $('creditBtn').onclick = e => { e.preventDefault(); $('credit').classList.toggle
 
 const W = 960, H = 720, PLATE = {x: W/2, y: H/2 + 10};
 const G = 3, ISLAND_MAX = .005, APPEAR_MS = 320, GOAL = 1000;
-const MOUTH_R = 34, FACE_R = 78, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const MOUTH_R = 34, FACE_R = 100, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const TAU = Math.PI * 2, rand = Math.random;
 
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
@@ -154,39 +154,103 @@ function biteShape(p){
   }
   return pts;
 }
-// 円の中に並ぶ点（G おき）のうち、生きているマスに乗る点の数。各行の範囲の両端の累計の差で数える
-function countIn(cx, cy, rad){
-  const t = toast, b = (cx - rad - t.x) / G;
+// 円の中に並ぶ点（G おき）のうち、生きているマスに乗る点の数。各行の範囲の両端の累計の差で数える。
+// 除く円（ex, ey, erad）を渡すと、その中の点は数えない
+function countIn(cx, cy, rad, ex = 0, ey = 0, erad = 0){
+  const t = toast, x0 = cx - rad, b = (x0 - t.x) / G;
   let hit = 0;
   for(let y = cy - rad; y <= cy + rad; y += G){
     const dy2 = (y - cy) ** 2, gy = Math.floor((y - t.y) / G);
     if(dy2 > rad * rad || gy < 0 || gy >= t.gh) continue;
-    const s = Math.sqrt(rad * rad - dy2), gx0 = Math.max(0, Math.floor(b + Math.ceil((rad - s) / G))), gx1 = Math.min(t.gw - 1, Math.floor(b + Math.floor((rad + s) / G))), o = gy * (t.gw + 1);
-    if(gx1 >= gx0) hit += t.pre[o + gx1 + 1] - t.pre[o + gx0];
+    const s = Math.sqrt(rad * rad - dy2), o = gy * (t.gw + 1);
+    const gx0 = Math.max(0, Math.floor(b + Math.ceil((rad - s) / G))), gx1 = Math.min(t.gw - 1, Math.floor(b + Math.floor((rad + s) / G)));
+    if(gx1 < gx0) continue;
+    hit += t.pre[o + gx1 + 1] - t.pre[o + gx0];
+    const ey2 = (y - ey) ** 2;
+    if(ey2 >= erad * erad) continue;
+    const se = Math.sqrt(erad * erad - ey2);
+    const hx0 = Math.max(gx0, Math.floor(b + Math.ceil((ex - se - x0) / G))), hx1 = Math.min(gx1, Math.floor(b + Math.floor((ex + se - x0) / G)));
+    if(hx1 >= hx0) hit -= t.pre[o + hx1 + 1] - t.pre[o + hx0];
   }
   return hit;
 }
 const FACE_DIRS = Array.from({length: DIRS}, (_, i) => ({x: Math.cos(i / DIRS * TAU), y: Math.sin(i / DIRS * TAU)}));
-// 顔の円にパンが1つも入らない向きがあればかじれる。執念があれば、一番めり込みの少ない向きでかじれる
-const judge = memo(p => `${p.x},${p.y},${toast.ver},${mouthR()},${save.grit}`, judgeAt);
-function judgeAt(p){
-  const d = MOUTH_R * .3 + FACE_R, faceIn = dir => countIn(p.x + dir.x * d, p.y + dir.y * d, FACE_R);
-  let dir = FACE_DIRS.find(dir => faceIn(dir) === 0);
-  if(!dir && save.grit) dir = FACE_DIRS.map(dir => ({dir, n: faceIn(dir)})).reduce((a, b) => b.n < a.n ? b : a).dir;
-  return {dir, ok: !!dir && countIn(p.x, p.y, mouthR() * .9) >= 1};
+// 押した点 p から顔の向きへ口の半径の s 倍ずらした所をかじる（s が大きいほど浅い）。顔の円は、かじる所から一定の距離に置く
+const BITE_SHIFTS = [.3, .4, .5, .6, .7, .8], BITE_REACH = .9, FACE_D = FACE_R;
+const biteAt = (p, dir, s) => ({x: p.x + dir.x * mouthR() * s, y: p.y + dir.y * mouthR() * s});
+// 顔の円に入るパンの数。かじろうとしている範囲（口の半径の BITE_REACH の円）は数えない
+const faceIn = (p, dir, s) => { const q = biteAt(p, dir, s); return countIn(q.x + dir.x * FACE_D, q.y + dir.y * FACE_D, FACE_R, q.x, q.y, mouthR() * BITE_REACH); };
+const leastFaceDir = (p, s) => FACE_DIRS.map(dir => ({dir, n: faceIn(p, dir, s)})).reduce((a, b) => b.n < a.n ? b : a).dir;
+// 顔の円が空く向きのひと続きのうち、一番長いものの真ん中の向き（無ければ undefined）
+function clearFaceDir(p, s){
+  const free = FACE_DIRS.map(dir => faceIn(p, dir, s) === 0);
+  if(free.every(f => f)) return FACE_DIRS[0];
+  const start = free.findIndex(f => !f);
+  let best = null, run = 0;
+  for(let k = 1; k <= DIRS; k++){
+    const i = (start + k) % DIRS;
+    if(free[i]){ run++; if(!best || run > best.run) best = {run, end: i}; }
+    else run = 0;
+  }
+  return best && FACE_DIRS[(best.end - (best.run - 1) / 2 + DIRS) % DIRS | 0];
 }
+const reaches = at => countIn(at.x, at.y, mouthR() * BITE_REACH) >= 1;
+// 顔の円にパンが1つも入らない向きがあればかじれる。ふちに寄せた点は、深い順に試し、だめなら浅くする。パンの外の点は、その点を中心にかじる。執念があれば、一番めり込みの少ない向きでかじれる。
+// かじれないときも、dir と at は表示に使う（一番深い所の、一番めり込みの少ない向き。パンの外でパンに届かないときは dir 無し）
+const judge = memo(p => `${p.x},${p.y},${!!p.edge},${toast.ver},${mouthR()},${save.grit}`, judgeAt);
+function judgeAt(p){
+  if(!p.edge && !reaches(p)) return {at: p, ok: false};
+  const shifts = p.edge ? BITE_SHIFTS : [0];
+  if(save.grit){
+    const s = shifts[0], dir = clearFaceDir(p, s) || leastFaceDir(p, s), at = biteAt(p, dir, s);
+    return {dir, at, ok: reaches(at)};
+  }
+  for(const s of shifts){
+    const dir = clearFaceDir(p, s), at = dir && biteAt(p, dir, s);
+    if(dir && reaches(at)) return {dir, at, ok: true};
+  }
+  const s = shifts[0], dir = leastFaceDir(p, s), at = biteAt(p, dir, s);
+  return {dir, at, ok: false};
+}
+// ふちの一覧：生きているマス i と、隣が消えている向き k（DIR4 の番号）の組を i * 4 + k で持つ
+function buildEdges(){
+  const t = toast;
+  t.edges = new Set();
+  for(let i = 0; i < t.grid.length; i++){
+    if(!t.grid[i]) continue;
+    const gx = i % t.gw, gy = i / t.gw | 0;
+    DIR4.forEach(([dx, dy], k) => { if(!cellAt(gx + dx, gy + dy)) t.edges.add(i * 4 + k); });
+  }
+}
+// 消えたマスの境目を外し、その隣の生きているマスとの間に境目を足す
+function updateEdges(dead){
+  const t = toast;
+  for(const c of dead){
+    const gx = c % t.gw, gy = c / t.gw | 0;
+    DIR4.forEach(([dx, dy], k) => {
+      t.edges.delete(c * 4 + k);
+      if(cellAt(gx + dx, gy + dy)) t.edges.add(((gy + dy) * t.gw + gx + dx) * 4 + (k ^ 1));
+    });
+  }
+}
+// ふちの点のうち、p に一番近い点
 function edgeNear(p){
   const t = toast;
   let best = p, bd = Infinity;
   for(const e of t.edges){
     const i = e >> 2, [dx, dy] = DIR4[e & 3];
     const x = t.x + (i % t.gw + .5 + dx * .5) * G, y = t.y + ((i / t.gw | 0) + .5 + dy * .5) * G, d = (x - p.x) ** 2 + (y - p.y) ** 2;
-    if(d < bd){ bd = d; best = {x, y}; }
+    if(d < bd){ bd = d; best = {x, y, edge: true}; }
   }
   return best;
 }
-// パンの上を押したら、一番近いパンのふちへ寄せる
-const snap = memo(p => `${p.x},${p.y},${toast.ver}`, p => cell(p.x, p.y) ? edgeNear(p) : p);
+// パンの上か、ふちから口の半径の BITE_SHIFTS[0] 倍より近い所を押したら、一番近いパンのふちへ寄せる（寄せた点には edge が付く）。
+// 外から近づくと、かじる所はカーソルについてきて、ふちから一定の距離で止まる
+const snap = memo(p => `${p.x},${p.y},${toast.ver},${mouthR()}`, p => {
+  if(cell(p.x, p.y)) return edgeNear(p);
+  const e = edgeNear(p);
+  return (e.x - p.x) ** 2 + (e.y - p.y) ** 2 < (mouthR() * BITE_SHIFTS[0]) ** 2 ? e : p;
+});
 
 const crumbs = [], floats = [];
 const CRUMB_COLORS = [[150, 92, 42], [178, 112, 52], [200, 138, 70], [226, 196, 140], [236, 214, 168], [214, 178, 118]];
@@ -209,7 +273,7 @@ function bite(p){
   p = snap(p);
   const j = judge(p), t = toast;
   if(!j.ok){ t.shake = 6; return; }
-  const pts = biteShape(p);
+  const pts = biteShape(j.at);
   trace(tctx, pts, t.x, t.y);
   tctx.globalCompositeOperation = 'destination-out'; tctx.fill();
   tctx.globalCompositeOperation = 'source-atop'; tctx.strokeStyle = 'rgba(120,70,30,.45)'; tctx.lineWidth = 5; tctx.stroke();
@@ -332,9 +396,9 @@ const COFFEE_COLOR = {glow: '255,190,70', shadow: 'rgba(50,28,10,.45)', track: '
 const effectMs = () => UPS.wake.effect * 1000;
 const refillMs = () => upVal('wake') * 1000;
 let cup = null;
-Promise.all([loadJson('img/cup.json'), loadImg('cup_empty'), loadImg('cup_liquid'), loadImg('steam')]).then(([geo, empty, liquid, steamImg]) => {
+Promise.all([loadJson('img/cup.json'), loadImg('cup_empty'), loadImg('cup_liquid'), loadImg('steam'), loadImage('img/rclick.svg')]).then(([geo, empty, liquid, steamImg, rclick]) => {
   const s = 360 * 8.5 / 11.5 / (2 * geo.rOut);  // トースト（幅360px）を11.5cm、マグの外径を8.5cmとみなす
-  cup = {geo, empty, liquid, steam: steamImg, s, r: geo.rOut * s};
+  cup = {geo, empty, liquid, steam: steamImg, rclick, s, r: geo.rOut * s};
 });
 let fullAt = -1e9;
 const cupReady = () => save.wake && cup;
@@ -342,7 +406,7 @@ const effectOn = () => save.coffeeEffect > 0;
 const coffeeFull = () => save.coffeeLevel >= 1;
 const onCup = p => cupReady() && p && (p.x - CUP_POS.x) ** 2 + (p.y - CUP_POS.y) ** 2 < (cup.r + 6) ** 2;
 function drink(){
-  if(!coffeeFull()) return;
+  if(!cupReady() || !coffeeFull()) return;
   save.coffeeLevel = 0; save.coffeeEffect = effectMs(); store();
   play('drink');
   play('skill', 1, 0, 1);
@@ -443,11 +507,17 @@ function coffeeStatus(){
   if(effectOn()) return `効果中 残り${(save.coffeeEffect / 1000).toFixed(1)}秒`;
   return coffeeFull() ? '満杯' : `注ぎ直し ${Math.round(save.coffeeLevel * 100)}%`;
 }
+// 満杯のとき、秒数の場所に右クリックのアイコン
+function drawDrinkHint(){
+  const h = 36, w = h * cup.rclick.width / cup.rclick.height;
+  ctx.drawImage(cup.rclick, CUP_POS.x - w / 2, CUP_POS.y - cup.r - 10 - h, w, h);
+}
 function drawCoffee(){
   if(!cupReady()) return;
   drawCup();
   if(effectOn()) drawEffectGauge();
   else if(!coffeeFull()) drawRefillTimer();
+  else drawDrinkHint();
   drawSteam();
 }
 
@@ -565,12 +635,24 @@ const toLogical = e => { const r = cv.getBoundingClientRect(); return {x: (e.cli
 cv.addEventListener('mousemove', e => mouse = toLogical(e));
 cv.addEventListener('mouseleave', () => mouse = null);
 const playing = () => toast.bread && save.eaten < GOAL;
-cv.addEventListener('mousedown', e => { const p = toLogical(e); if(!playing()) return; onCup(p) ? drink() : bite(aim(p)); });
+// 右クリックはコーヒーを飲む（メニューは出さない）
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => {
+  if(!playing()) return;
+  const p = toLogical(e);
+  if(e.button === 2 || onCup(p)) drink();
+  else if(e.button === 0) bite(aim(p));
+});
+// 自動かみつき：前のかみつきの時刻から決まった間隔ずつ進める（見回りの間隔で回数が減らないように）
 setInterval(() => {
-  if(!save.auto || !mouse || onCup(mouse) || !playing() || performance.now() - lastAuto < 1000 / upVal('auto')) return;
+  if(!save.auto || !mouse || !playing() || onCup(mouse)) return;
+  const now = performance.now(), iv = 1000 / upVal('auto');
+  if(now - lastAuto < iv) return;
   const p = aim(mouse);
-  if(judge(snap(p)).ok){ bite(p); lastAuto = performance.now(); }
-}, 20);
+  if(!judge(snap(p)).ok) return;
+  bite(p);
+  lastAuto = Math.max(lastAuto + iv, now - iv);
+}, 5);
 
 const TIER = [{size: 22, fill: '#fbf6ea'}, {size: 27, fill: '#ffd36a'}, {size: 34, fill: '#ff8a5c'}];
 const pv = canvas(1, 1), pctx = pv.getContext('2d');
@@ -616,10 +698,19 @@ function drawJudge(){
   if(pv.width !== t.cv.width || pv.height !== t.cv.height){ pv.width = t.cv.width; pv.height = t.cv.height; }
   pctx.globalCompositeOperation = 'source-over';
   pctx.clearRect(0, 0, pv.width, pv.height);
-  trace(pctx, biteShape(p), t.x, t.y);
+  trace(pctx, biteShape(j.at), t.x, t.y);
   pctx.fillStyle = j.ok ? 'rgba(60,210,90,.55)' : 'rgba(235,50,40,.55)'; pctx.fill();
   pctx.globalCompositeOperation = 'destination-in'; pctx.drawImage(t.cv, 0, 0);
   ctx.drawImage(pv, t.x, t.y);
+  if($('dFace').checked) drawFace(j);
+}
+// デバッグ：顔の円
+function drawFace(j){
+  ctx.save();
+  ctx.lineWidth = 2; ctx.strokeStyle = j.ok ? 'rgba(60,210,90,.9)' : 'rgba(235,50,40,.9)';
+  const dir = j.dir || leastFaceDir(j.at, 0);
+  ctx.beginPath(); ctx.arc(j.at.x + dir.x * FACE_D, j.at.y + dir.y * FACE_D, FACE_R, 0, TAU); ctx.stroke();
+  ctx.restore();
 }
 function frame(){
   const now = performance.now(), dt = Math.min(100, now - lastFrame);
