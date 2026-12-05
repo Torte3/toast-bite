@@ -1,0 +1,7 @@
+{
+  "bite": ["audio/oto-eat01-1.mp3", "audio/oto-eat01-2.mp3"],
+  "chin": ["audio/toaster-chin.mp3"],
+  "drink": ["audio/coffee-drink.mp3"],
+  "skill": ["audio/coffee-skill.mp3"],
+  "full": ["audio/coffee-full.mp3"]
+}

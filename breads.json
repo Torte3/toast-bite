@@ -1,0 +1,7 @@
+{
+  "toast": {"label": "トースト", "kcal": 160, "k": 1},
+  "butter": {"label": "バタートースト", "kcal": 160, "k": 1, "lucky": true, "layers": [["butter", 240]]},
+  "egg": {"label": "目玉焼きトースト", "kcal": 160, "k": 1, "lucky": true, "layers": [["egg_white", 40], ["egg_yolk", 70]]},
+  "cheese": {"label": "チーズトースト", "kcal": 160, "k": 1, "lucky": true, "layers": [["cheese", 60]]},
+  "baguette": {"label": "フランスパン", "kcal": 280, "k": 0.55}
+}
