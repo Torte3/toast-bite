@@ -175,42 +175,36 @@ function countIn(cx, cy, rad, ex = 0, ey = 0, erad = 0){
   return hit;
 }
 const FACE_DIRS = Array.from({length: DIRS}, (_, i) => ({x: Math.cos(i / DIRS * TAU), y: Math.sin(i / DIRS * TAU)}));
-// 押した点 p から顔の向きへ口の半径の s 倍ずらした所をかじる（s が大きいほど浅い）。顔の円は、かじる所から一定の距離に置く
-const BITE_SHIFTS = [.3, .4, .5, .6, .7, .8], BITE_REACH = .9, FACE_D = FACE_R;
+// 押した点 p から顔の向きへ口の半径の s 倍ずらした所をかじる（s が大きいほど浅い）。顔の円は、ふちがかじる所の中心を通る位置に置く
+const BITE_SHIFTS = [.3, .4, .5, .6, .7, .8], BITE_REACH = .9;
 const biteAt = (p, dir, s) => ({x: p.x + dir.x * mouthR() * s, y: p.y + dir.y * mouthR() * s});
 // 顔の円に入るパンの数。かじろうとしている範囲（口の半径の BITE_REACH の円）は数えない
-const faceIn = (p, dir, s) => { const q = biteAt(p, dir, s); return countIn(q.x + dir.x * FACE_D, q.y + dir.y * FACE_D, FACE_R, q.x, q.y, mouthR() * BITE_REACH); };
-const leastFaceDir = (p, s) => FACE_DIRS.map(dir => ({dir, n: faceIn(p, dir, s)})).reduce((a, b) => b.n < a.n ? b : a).dir;
-// 顔の円が空く向きのひと続きのうち、一番長いものの真ん中の向き（無ければ undefined）
-function clearFaceDir(p, s){
-  const free = FACE_DIRS.map(dir => faceIn(p, dir, s) === 0);
-  if(free.every(f => f)) return FACE_DIRS[0];
-  const start = free.findIndex(f => !f);
+const faceIn = (p, dir, s) => { const q = biteAt(p, dir, s); return countIn(q.x + dir.x * FACE_R, q.y + dir.y * FACE_R, FACE_R, q.x, q.y, mouthR() * BITE_REACH); };
+// 顔の円へのめり込みが一番少ない向きと、そのめり込み。一番少ない向きが続くときは、その一番長い続きの真ん中
+function faceDir(p, s){
+  const n = FACE_DIRS.map(dir => faceIn(p, dir, s)), min = Math.min(...n), start = n.findIndex(v => v !== min);
+  if(start < 0) return {dir: FACE_DIRS[0], n: min};
   let best = null, run = 0;
   for(let k = 1; k <= DIRS; k++){
     const i = (start + k) % DIRS;
-    if(free[i]){ run++; if(!best || run > best.run) best = {run, end: i}; }
+    if(n[i] === min){ run++; if(!best || run > best.run) best = {run, end: i}; }
     else run = 0;
   }
-  return best && FACE_DIRS[(best.end - (best.run - 1) / 2 + DIRS) % DIRS | 0];
+  return {dir: FACE_DIRS[(best.end - (best.run - 1) / 2 + DIRS) % DIRS | 0], n: min};
 }
 const reaches = at => countIn(at.x, at.y, mouthR() * BITE_REACH) >= 1;
-// 顔の円にパンが1つも入らない向きがあればかじれる。ふちに寄せた点は、深い順に試し、だめなら浅くする。パンの外の点は、その点を中心にかじる。執念があれば、一番めり込みの少ない向きでかじれる。
-// かじれないときも、dir と at は表示に使う（一番深い所の、一番めり込みの少ない向き。パンの外でパンに届かないときは dir 無し）
+// 顔の円にパンが入らない（執念があれば入ってもよい）向きでかじる範囲にパンがかかれば、かじれる。
+// ふちに寄せた点は深い順に浅くして試し、パンの外の点はその点を中心にする。かじれないときは、最初に試した結果を表示に使う
 const judge = memo(p => `${p.x},${p.y},${!!p.edge},${toast.ver},${mouthR()},${save.grit}`, judgeAt);
 function judgeAt(p){
   if(!p.edge && !reaches(p)) return {at: p, ok: false};
-  const shifts = p.edge ? BITE_SHIFTS : [0];
-  if(save.grit){
-    const s = shifts[0], dir = clearFaceDir(p, s) || leastFaceDir(p, s), at = biteAt(p, dir, s);
-    return {dir, at, ok: reaches(at)};
+  let first;
+  for(const s of p.edge ? BITE_SHIFTS : [0]){
+    const {dir, n} = faceDir(p, s), at = biteAt(p, dir, s), r = {dir, at, ok: (n === 0 || !!save.grit) && reaches(at)};
+    if(r.ok) return r;
+    first ??= r;
   }
-  for(const s of shifts){
-    const dir = clearFaceDir(p, s), at = dir && biteAt(p, dir, s);
-    if(dir && reaches(at)) return {dir, at, ok: true};
-  }
-  const s = shifts[0], dir = leastFaceDir(p, s), at = biteAt(p, dir, s);
-  return {dir, at, ok: false};
+  return first;
 }
 // ふちの一覧：生きているマス i と、隣が消えている向き k（DIR4 の番号）の組を i * 4 + k で持つ
 function buildEdges(){
@@ -708,8 +702,8 @@ function drawJudge(){
 function drawFace(j){
   ctx.save();
   ctx.lineWidth = 2; ctx.strokeStyle = j.ok ? 'rgba(60,210,90,.9)' : 'rgba(235,50,40,.9)';
-  const dir = j.dir || leastFaceDir(j.at, 0);
-  ctx.beginPath(); ctx.arc(j.at.x + dir.x * FACE_D, j.at.y + dir.y * FACE_D, FACE_R, 0, TAU); ctx.stroke();
+  const dir = j.dir || faceDir(j.at, 0).dir;
+  ctx.beginPath(); ctx.arc(j.at.x + dir.x * FACE_R, j.at.y + dir.y * FACE_R, FACE_R, 0, TAU); ctx.stroke();
   ctx.restore();
 }
 function frame(){
