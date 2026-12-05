@@ -4,8 +4,8 @@ if(new URLSearchParams(location.search).has('debug')) document.body.classList.ad
 $('creditBtn').onclick = e => { e.preventDefault(); $('credit').classList.toggle('open'); };
 
 const W = 960, H = 720, PLATE = {x: W/2, y: H/2 + 10};
-const G = 3, ISLAND_MAX = .01, APPEAR_MS = 320, GOAL = 1000;
-const MOUTH_R = 34, FACE_R = 78, FACE_TOL = .03, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const G = 3, ISLAND_MAX = .005, APPEAR_MS = 320, GOAL = 1000;
+const MOUTH_R = 34, FACE_R = 78, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const TAU = Math.PI * 2, rand = Math.random;
 
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
@@ -48,59 +48,87 @@ async function loadBreads(){
 }
 
 // 皿の上の、いま食べているトースト
-const toast = {bread: null, cv: canvas(1, 1), ver: 0, x: 0, y: 0, gw: 0, gh: 0, grid: null, total: 0, rest: 0, bites: 0, weight: null, baseW: 0, shownAt: 0, shake: 0};
+const toast = {bread: null, cv: canvas(1, 1), ver: 0, x: 0, y: 0, gw: 0, gh: 0, grid: null, pre: null, edges: null, total: 0, rest: 0, bites: 0, weight: null, baseW: 0, shownAt: 0, shake: 0};
 const tctx = toast.cv.getContext('2d', {willReadFrequently: true});
 
 function pickBread(){
   if($('sBread').value) return breads[$('sBread').value];
   return rand() < upVal('greed') / 100 ? breads[LUCKY[rand() * LUCKY.length | 0]] : breads.toast;
 }
-function opaqueCells(c){
+function opaqueCells(c, gw, gh){
   const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, out = [];
-  for(let i = 0; i < toast.gw * toast.gh; i++){
-    const px = Math.min(c.width - 1, i % toast.gw * G + 1), py = Math.min(c.height - 1, (i / toast.gw | 0) * G + 1);
+  for(let i = 0; i < gw * gh; i++){
+    const px = Math.min(c.width - 1, i % gw * G + 1), py = Math.min(c.height - 1, (i / gw | 0) * G + 1);
     if(d[(py * c.width + px) * 4 + 3] > 100) out.push(i);
   }
   return out;
 }
-function rebuildGrid(){
-  toast.grid = new Uint8Array(toast.gw * toast.gh);
-  const cells = opaqueCells(toast.cv);
-  for(const i of cells) toast.grid[i] = 1;
-  toast.rest = cells.length;
-  toast.ver++;
+// パンの種類ごとのマス目とカロリーの割り振り。最初の1枚で作り、あとは使い回す
+function breadCells(bread){
+  if(bread.cells) return bread.cells;
+  const gw = Math.ceil(bread.cv.width / G), gh = Math.ceil(bread.cv.height / G);
+  const grid = new Uint8Array(gw * gh), live = opaqueCells(toCanvas(bread.cv), gw, gh);
+  for(const i of live) grid[i] = 1;
+  const baseW = bread.kcal / live.length, weight = new Float32Array(gw * gh).map((_, i) => grid[i] ? baseW : 0);
+  for(const top of bread.tops){
+    const cells = opaqueCells(top.mask, gw, gh).filter(i => grid[i]);
+    for(const i of cells) weight[i] += top.kcal / cells.length;
+  }
+  return bread.cells = {gw, gh, grid, total: live.length, weight, baseW};
 }
-// かじった範囲（トーストの画素の座標）のマスだけ、画素を読み直して消す
-function regrid(x0, y0, x1, y1){
-  const t = toast, w = t.cv.width, h = t.cv.height;
-  const gx0 = Math.max(0, Math.floor(x0 / G)), gy0 = Math.max(0, Math.floor(y0 / G));
-  const gx1 = Math.min(t.gw - 1, Math.floor(x1 / G)), gy1 = Math.min(t.gh - 1, Math.floor(y1 / G));
-  if(gx1 < gx0 || gy1 < gy0) return;
-  const px0 = gx0 * G, py0 = gy0 * G, pw = Math.min(w, gx1 * G + 2) - px0, ph = Math.min(h, gy1 * G + 2) - py0;
-  const d = tctx.getImageData(px0, py0, pw, ph).data;
-  for(let gy = gy0; gy <= gy1; gy++) for(let gx = gx0; gx <= gx1; gx++){
-    const i = gy * t.gw + gx;
-    if(!t.grid[i]) continue;
-    const px = Math.min(w - 1, gx * G + 1) - px0, py = Math.min(h - 1, gy * G + 1) - py0;
-    if(d[(py * pw + px) * 4 + 3] <= 100){ t.grid[i] = 0; t.rest--; }
+// 行ごとの累計（pre[行の先頭 + x] ＝ その行の 0〜x-1 列の生きているマスの数）を作り直す。マス目を変えたら呼ぶ
+function flushGrid(){
+  const t = toast;
+  for(let gy = 0; gy < t.gh; gy++){
+    const o = gy * (t.gw + 1), g = gy * t.gw;
+    t.pre[o] = 0;
+    for(let x = 0; x < t.gw; x++) t.pre[o + x + 1] = t.pre[o + x] + t.grid[g + x];
   }
   t.ver++;
 }
+function kill(i){ toast.grid[i] = 0; toast.rest--; }
+function rebuildGrid(){
+  const t = toast, live = opaqueCells(t.cv, t.gw, t.gh);
+  t.grid = new Uint8Array(t.gw * t.gh);
+  for(const i of live) t.grid[i] = 1;
+  t.rest = live.length;
+  flushGrid(); buildEdges();
+}
+// トーストの画素の座標の範囲を読む。書き換えたら changed を立て、最後に writeRegion で戻す
+function readRegion(x0, y0, x1, y1){
+  const w = toast.cv.width, h = toast.cv.height;
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(w, Math.ceil(x1)); y1 = Math.min(h, Math.ceil(y1));
+  return x1 > x0 && y1 > y0 ? {x0, y0, x1, y1, rw: x1 - x0, img: tctx.getImageData(x0, y0, x1 - x0, y1 - y0), changed: false} : null;
+}
+const writeRegion = r => { if(r.changed) tctx.putImageData(r.img, r.x0, r.y0); };
+// 範囲の中に見本の画素があるマスだけ、透けていたら消す。消えたマスを返す
+function regrid(r){
+  const t = toast, w = t.cv.width, h = t.cv.height, d = r.img.data, died = [];
+  for(let gy = Math.floor(r.y0 / G); gy <= Math.floor((r.y1 - 1) / G); gy++) for(let gx = Math.floor(r.x0 / G); gx <= Math.floor((r.x1 - 1) / G); gx++){
+    const i = gy * t.gw + gx, px = Math.min(w - 1, gx * G + 1), py = Math.min(h - 1, gy * G + 1);
+    if(!t.grid[i] || px < r.x0 || px >= r.x1 || py < r.y0 || py >= r.y1) continue;
+    if(d[((py - r.y0) * r.rw + px - r.x0) * 4 + 3] <= 100){ kill(i); died.push(i); }
+  }
+  return died;
+}
+// 画素の四角を消す。読んである範囲に重なる分は、読んだ画素の側も消す（戻すときに復活しないように）
+function eraseRect(r, x, y, w, h){
+  tctx.clearRect(x, y, w, h);
+  if(!r) return;
+  const d = r.img.data;
+  for(let py = Math.max(y, r.y0); py < Math.min(y + h, r.y1); py++) for(let px = Math.max(x, r.x0); px < Math.min(x + w, r.x1); px++) d[((py - r.y0) * r.rw + px - r.x0) * 4 + 3] = 0;
+  r.changed = true;
+}
 function resetToast(bread = pickBread(), bitten = null, bites = 0){
-  const t = toast;
+  const t = toast, c = breadCells(bread);
   t.bread = bread;
   t.cv.width = bread.cv.width; t.cv.height = bread.cv.height;
   tctx.drawImage(bread.cv, 0, 0);
   t.x = PLATE.x - t.cv.width / 2; t.y = PLATE.y - t.cv.height / 2;
-  t.gw = Math.ceil(t.cv.width / G); t.gh = Math.ceil(t.cv.height / G);
-  rebuildGrid();
-  t.total = t.rest; t.bites = bites; t.shownAt = performance.now(); crumbs.length = 0;
-  t.baseW = bread.kcal / t.total;
-  t.weight = new Float32Array(t.gw * t.gh).map((_, i) => t.grid[i] ? t.baseW : 0);
-  for(const top of bread.tops){
-    const cells = opaqueCells(top.mask).filter(i => t.grid[i]);
-    for(const i of cells) t.weight[i] += top.kcal / cells.length;
-  }
+  t.gw = c.gw; t.gh = c.gh; t.grid = c.grid.slice(); t.total = t.rest = c.total; t.weight = c.weight; t.baseW = c.baseW;
+  t.pre = new Int32Array((t.gw + 1) * t.gh);
+  flushGrid(); buildEdges();
+  t.bites = bites; t.shownAt = performance.now(); crumbs.length = 0;
   if(bitten){ tctx.clearRect(0, 0, t.cv.width, t.cv.height); tctx.drawImage(bitten, 0, 0); rebuildGrid(); }
   updateHud();
 }
@@ -116,53 +144,49 @@ async function restoreToast(){
 }
 const cellAt = (gx, gy) => gx < 0 || gy < 0 || gx >= toast.gw || gy >= toast.gh ? 0 : toast.grid[gy * toast.gw + gx];
 const cell = (x, y) => cellAt(Math.floor((x - toast.x) / G), Math.floor((y - toast.y) / G));
-// 残っているマスごとに pointsOf が挙げる点のうち、p に一番近い点
-function closest(p, pointsOf){
-  let best = p, bd = Infinity;
-  const visit = (x, y) => { const d = (x - p.x) ** 2 + (y - p.y) ** 2; if(d < bd){ bd = d; best = {x, y}; } };
-  for(let gy = 0; gy < toast.gh; gy++) for(let gx = 0; gx < toast.gw; gx++) if(toast.grid[gy * toast.gw + gx]) pointsOf(gx, gy, visit);
-  return best;
-}
 
 const mouthR = () => MOUTH_R * toast.bread.k * upVal('mouth');
-function biteShape(p, dir){
-  const R = mouthR(), a = Math.atan2(dir.y, dir.x), ca = Math.cos(a), sa = Math.sin(a), pts = [];
+function biteShape(p){
+  const R = mouthR(), pts = [];
   for(let i = 0; i < 96; i++){
-    const t = i / 96 * TAU;
-    const k = Math.cos(t) < 0 ? 1 - .08 * (1 - Math.abs(Math.sin((t - Math.PI / 2) * 7))) : .92;
-    const u = Math.cos(t) * R * k, v = Math.sin(t) * R * k;
-    pts.push([p.x + u * ca - v * sa, p.y + u * sa + v * ca]);
+    const t = i / 96 * TAU, r = R * (1 - .08 * (1 - Math.abs(Math.sin(t * 7))));
+    pts.push([p.x + Math.cos(t) * r, p.y + Math.sin(t) * r]);
   }
   return pts;
 }
+// 円の中に並ぶ点（G おき）のうち、生きているマスに乗る点の数。各行の範囲の両端の累計の差で数える
 function countIn(cx, cy, rad){
-  let hit = 0, all = 0;
-  for(let y = cy - rad; y <= cy + rad; y += G) for(let x = cx - rad; x <= cx + rad; x += G){
-    if((x - cx) ** 2 + (y - cy) ** 2 > rad * rad) continue;
-    all++; hit += cell(x, y);
+  const t = toast, b = (cx - rad - t.x) / G;
+  let hit = 0;
+  for(let y = cy - rad; y <= cy + rad; y += G){
+    const dy2 = (y - cy) ** 2, gy = Math.floor((y - t.y) / G);
+    if(dy2 > rad * rad || gy < 0 || gy >= t.gh) continue;
+    const s = Math.sqrt(rad * rad - dy2), gx0 = Math.max(0, Math.floor(b + Math.ceil((rad - s) / G))), gx1 = Math.min(t.gw - 1, Math.floor(b + Math.floor((rad + s) / G))), o = gy * (t.gw + 1);
+    if(gx1 >= gx0) hit += t.pre[o + gx1 + 1] - t.pre[o + gx0];
   }
-  return {hit, all};
+  return hit;
 }
+const FACE_DIRS = Array.from({length: DIRS}, (_, i) => ({x: Math.cos(i / DIRS * TAU), y: Math.sin(i / DIRS * TAU)}));
+// 顔の円にパンが1つも入らない向きがあればかじれる。執念があれば、一番めり込みの少ない向きでかじれる
 const judge = memo(p => `${p.x},${p.y},${toast.ver},${mouthR()},${save.grit}`, judgeAt);
 function judgeAt(p){
-  const F = FACE_R, d = MOUTH_R * .3 + F;
-  let best = null;
-  for(let i = 0; i < DIRS; i++){
-    const a = i / DIRS * TAU, dir = {x: Math.cos(a), y: Math.sin(a)};
-    const face = countIn(p.x + dir.x * d, p.y + dir.y * d, F), ov = face.hit / face.all;
-    if(!best || ov < best.ov) best = {dir, ov};
+  const d = MOUTH_R * .3 + FACE_R, faceIn = dir => countIn(p.x + dir.x * d, p.y + dir.y * d, FACE_R);
+  let dir = FACE_DIRS.find(dir => faceIn(dir) === 0);
+  if(!dir && save.grit) dir = FACE_DIRS.map(dir => ({dir, n: faceIn(dir)})).reduce((a, b) => b.n < a.n ? b : a).dir;
+  return {dir, ok: !!dir && countIn(p.x, p.y, mouthR() * .9) >= 1};
+}
+function edgeNear(p){
+  const t = toast;
+  let best = p, bd = Infinity;
+  for(const e of t.edges){
+    const i = e >> 2, [dx, dy] = DIR4[e & 3];
+    const x = t.x + (i % t.gw + .5 + dx * .5) * G, y = t.y + ((i / t.gw | 0) + .5 + dy * .5) * G, d = (x - p.x) ** 2 + (y - p.y) ** 2;
+    if(d < bd){ bd = d; best = {x, y}; }
   }
-  best.ok = (save.grit || best.ov <= FACE_TOL) && countIn(p.x, p.y, mouthR() * .92 - 2 * G).hit >= 2;
   return best;
 }
 // パンの上を押したら、一番近いパンのふちへ寄せる
-const snap = memo(p => `${p.x},${p.y},${toast.ver}`, snapAt);
-function snapAt(p){
-  if(!cell(p.x, p.y)) return p;
-  return closest(p, (gx, gy, visit) => {
-    for(const [dx, dy] of DIR4) if(!cellAt(gx + dx, gy + dy)) visit(toast.x + (gx + .5 + dx * .5) * G, toast.y + (gy + .5 + dy * .5) * G);
-  });
-}
+const snap = memo(p => `${p.x},${p.y},${toast.ver}`, p => cell(p.x, p.y) ? edgeNear(p) : p);
 
 const crumbs = [], floats = [];
 const CRUMB_COLORS = [[150, 92, 42], [178, 112, 52], [200, 138, 70], [226, 196, 140], [236, 214, 168], [214, 178, 118]];
@@ -185,7 +209,7 @@ function bite(p){
   p = snap(p);
   const j = judge(p), t = toast;
   if(!j.ok){ t.shake = 6; return; }
-  const pts = biteShape(p, j.dir);
+  const pts = biteShape(p);
   trace(tctx, pts, t.x, t.y);
   tctx.globalCompositeOperation = 'destination-out'; tctx.fill();
   tctx.globalCompositeOperation = 'source-atop'; tctx.strokeStyle = 'rgba(120,70,30,.45)'; tctx.lineWidth = 5; tctx.stroke();
@@ -194,16 +218,21 @@ function bite(p){
     const [x, y] = pts[rand() * pts.length | 0];
     crumb(x, y, (rand() - .5) * 3 - j.dir.x * .5, (rand() - .5) * 3 - j.dir.y * .5);
   }
-  const prev = t.grid.slice();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for(const [x, y] of pts){ x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
   t.bites++; save.bites++;
-  regrid(x0 - t.x - 4, y0 - t.y - 4, x1 - t.x + 4, y1 - t.y + 4);
-  const isl = eatIslands();
-  clearSpecks(Math.min(x0 - t.x, isl[0]) - 8, Math.min(y0 - t.y, isl[1]) - 8, Math.max(x1 - t.x, isl[2]) + 8, Math.max(y1 - t.y, isl[3]) + 8);
+  const r = readRegion(x0 - t.x - 8, y0 - t.y - 8, x1 - t.x + 8, y1 - t.y + 8);
+  const died = r ? regrid(r) : [];
+  const isl = eatIslands(died, r);
+  flushGrid(); updateEdges([...died, ...isl.removed]);
+  if(r){ clearSpecks(r); writeRegion(r); }
+  const [bx0, by0, bx1, by1] = isl.box;
+  const r2 = bx0 < Infinity && readRegion(bx0 - 8, by0 - 8, bx1 + 8, by1 + 8);
+  if(r2){ clearSpecks(r2); writeRegion(r2); }
   const done = t.rest / t.total < upVal('bold') / 100;
   let k = 0, cells = 0;
-  for(let i = 0; i < prev.length; i++) if(prev[i] && (!t.grid[i] || done)){ k += t.weight[i]; cells++; }
+  for(const i of [...died, ...isl.removed]){ k += t.weight[i]; cells++; }
+  if(done) for(let i = 0; i < t.grid.length; i++) if(t.grid[i]){ k += t.weight[i]; cells++; }
   const got = k * upVal('absorb'), ratio = cells ? k / (cells * t.baseW) : 1;
   const tier = ratio >= 5 ? 2 : ratio >= 1.4 ? 1 : 0;
   save.kcal += got; save.got += got;
@@ -217,90 +246,68 @@ function bite(p){
   store();
   updateHud();
 }
-function eatIslands(){
-  const t = toast, lab = new Int32Array(t.gw * t.gh).fill(-1), comps = [];
-  for(let s = 0; s < t.gw * t.gh; s++){
-    if(!t.grid[s] || lab[s] >= 0) continue;
-    const cells = [s];
-    lab[s] = comps.length;
-    for(let k = 0; k < cells.length; k++){
-      const i = cells[k], x = i % t.gw, y = i / t.gw | 0;
-      for(const n of [x > 0 ? i - 1 : -1, x < t.gw - 1 ? i + 1 : -1, y > 0 ? i - t.gw : -1, y < t.gh - 1 ? i + t.gw : -1]){
-        if(n >= 0 && t.grid[n] && lab[n] < 0){ lab[n] = lab[s]; cells.push(n); }
-      }
-    }
-    comps.push(cells);
+const neighbors = i => { const t = toast, x = i % t.gw, y = i / t.gw | 0; return [x > 0 ? i - 1 : -1, x < t.gw - 1 ? i + 1 : -1, y > 0 ? i - t.gw : -1, y < t.gh - 1 ? i + t.gw : -1]; };
+// 全体の ISLAND_MAX 未満の塊を消す。新しくできるのは今消えたマスの隣だけなので、そこから塗り広げ、上限に届いたら止める
+function eatIslands(died, r){
+  const t = toast, cap = t.total * ISLAND_MAX, gone = new Set(), doomed = [];
+  for(const d of died) for(const s of neighbors(d)){
+    if(s < 0 || !t.grid[s] || gone.has(s)) continue;
+    const cells = [s], seen = new Set(cells);
+    for(let k = 0; k < cells.length && cells.length < cap; k++) for(const n of neighbors(cells[k])) if(n >= 0 && t.grid[n] && !seen.has(n)){ seen.add(n); cells.push(n); }
+    if(cells.length >= cap) continue;
+    doomed.push(cells);
+    for(const i of cells) gone.add(i);
   }
-  const big = comps.reduce((a, b) => b.length > a.length ? b : a, []), box = [Infinity, Infinity, -Infinity, -Infinity];
-  for(const cells of comps){
-    if(cells === big || cells.length >= t.total * ISLAND_MAX) continue;
+  const box = [Infinity, Infinity, -Infinity, -Infinity], removed = [];
+  for(const cells of doomed){
     let cx = 0, cy = 0;
     for(const i of cells){
       const x = i % t.gw, y = i / t.gw | 0;
-      tctx.clearRect(x * G - 1, y * G - 1, G + 2, G + 2); t.grid[i] = 0; t.rest--; t.ver++;
+      eraseRect(r, x * G - 1, y * G - 1, G + 2, G + 2); kill(i); removed.push(i);
       cx += x; cy += y;
       box[0] = Math.min(box[0], x * G); box[1] = Math.min(box[1], y * G); box[2] = Math.max(box[2], x * G + G); box[3] = Math.max(box[3], y * G + G);
     }
     for(let n = 0; n < 6; n++) crumb(t.x + cx / cells.length * G, t.y + cy / cells.length * G, (rand() - .5) * 4, (rand() - .5) * 4);
   }
-  return box;
+  return {box, removed};
 }
 // 生きているマスにもその隣のマスにも入っていない画素（かじった跡の切れ端・離れ小島の消し残し）を消す
-function clearSpecks(x0, y0, x1, y1){
-  const t = toast, w = t.cv.width, h = t.cv.height;
-  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(w, Math.ceil(x1)); y1 = Math.min(h, Math.ceil(y1));
-  const rw = x1 - x0, rh = y1 - y0;
-  if(rw <= 0 || rh <= 0) return;
-  const img = tctx.getImageData(x0, y0, rw, rh), d = img.data;
-  const gx0 = Math.floor(x0 / G), gy0 = Math.floor(y0 / G), cw = Math.floor((x1 - 1) / G) - gx0 + 1, ch = Math.floor((y1 - 1) / G) - gy0 + 1;
+function clearSpecks(r){
+  const d = r.img.data, gx0 = Math.floor(r.x0 / G), gy0 = Math.floor(r.y0 / G), cw = Math.floor((r.x1 - 1) / G) - gx0 + 1, ch = Math.floor((r.y1 - 1) / G) - gy0 + 1;
   const near = new Uint8Array(cw * ch);
   for(let cy = 0; cy < ch; cy++) for(let cx = 0; cx < cw; cx++){
     const gx = gx0 + cx, gy = gy0 + cy;
     near[cy * cw + cx] = cellAt(gx - 1, gy - 1) | cellAt(gx, gy - 1) | cellAt(gx + 1, gy - 1) | cellAt(gx - 1, gy) | cellAt(gx, gy) | cellAt(gx + 1, gy) | cellAt(gx - 1, gy + 1) | cellAt(gx, gy + 1) | cellAt(gx + 1, gy + 1);
   }
-  let changed = false;
-  for(let y = 0; y < rh; y++){
-    const row = (Math.floor((y + y0) / G) - gy0) * cw;
-    for(let x = 0; x < rw; x++){
-      const i = (y * rw + x) * 4 + 3;
-      if(!d[i] || near[row + Math.floor((x + x0) / G) - gx0]) continue;
-      d[i] = 0; changed = true;
+  for(let y = r.y0; y < r.y1; y++){
+    const row = (Math.floor(y / G) - gy0) * cw;
+    for(let x = r.x0; x < r.x1; x++){
+      const i = ((y - r.y0) * r.rw + x - r.x0) * 4 + 3;
+      if(!d[i] || near[row + Math.floor(x / G) - gx0]) continue;
+      d[i] = 0; r.changed = true;
     }
   }
-  if(changed) tctx.putImageData(img, x0, y0);
 }
 
 const VOL_KEY = 'toastBiteVolume';
 const vol = {v: .8, mute: false, ...JSON.parse(localStorage.getItem(VOL_KEY) || '{}')};
-let master = null;
+const ac = new AudioContext(), master = ac.createGain(), SND = {};
+master.connect(ac.destination);
 function applyVol(){
   const silent = vol.mute || vol.v <= 0;
   $('volBtn').classList.toggle('off', silent);
   $('volRange').value = Math.round(vol.v * 100);
-  if(master) master.gain.value = silent ? 0 : vol.v;
+  master.gain.value = silent ? 0 : vol.v;
   localStorage.setItem(VOL_KEY, JSON.stringify(vol));
 }
 $('volBtn').onclick = () => { if(vol.v <= 0){ vol.v = .5; vol.mute = false; } else vol.mute = !vol.mute; applyVol(); };
 $('volRange').oninput = e => { vol.v = e.target.value / 100; vol.mute = false; applyVol(); };
 applyVol();
-const SOUNDS = loadJson('sounds.json'), SND = {};
-const PENDING = {};  // 最初のクリックで鳴らした音は、読み込みが終わってから鳴らす
-async function loadSound(name, urls){
-  SND[name] = await Promise.all(urls.map(async url => ac.decodeAudioData(await (await fetch(url)).arrayBuffer())));
-  if(performance.now() - (PENDING[name] ?? -1e9) < 800) play(name);
-}
-let ac = null;
-addEventListener('pointerdown', () => {
-  if(!ac){
-    ac = new AudioContext();
-    master = ac.createGain(); master.connect(ac.destination); applyVol();
-    SOUNDS.then(s => { for(const [name, urls] of Object.entries(s)) loadSound(name, urls); });
-  }
-  if(ac.state === 'suspended') ac.resume();
-}, true);
+let unlocked = false;
+loadJson('sounds.json').then(s => { for(const [name, urls] of Object.entries(s)) Promise.all(urls.map(async url => ac.decodeAudioData(await (await fetch(url)).arrayBuffer()))).then(bufs => SND[name] = bufs); });
+addEventListener('pointerdown', () => { unlocked = true; if(ac.state === 'suspended') ac.resume(); }, true);
 function play(name, rate = 1, len = 0, gain = .85){
-  if(ac && !SND[name]) PENDING[name] = performance.now();
-  if(!ac || !SND[name]) return;
+  if(!unlocked || !SND[name]) return;
   const s = ac.createBufferSource(), g = ac.createGain(), t = ac.currentTime;
   s.buffer = SND[name][rand() * SND[name].length | 0]; s.playbackRate.value = rate; g.gain.value = gain;
   s.connect(g).connect(master); s.start();
@@ -309,7 +316,7 @@ function play(name, rate = 1, len = 0, gain = .85){
 const playBite = rate => play('bite', rate);
 const playChin = () => play('chin', 1, 3);
 function playNotes(notes, step, len, tail = len){
-  if(!ac) return;
+  if(!unlocked) return;
   notes.forEach((hz, i) => {
     const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * step, d = i === notes.length - 1 ? tail : len;
     o.type = 'triangle'; o.frequency.value = hz;
@@ -340,11 +347,8 @@ function drink(){
   play('drink');
   play('skill', 1, 0, 1);
 }
-// 効果中は、パンの外の点を一番近いパンのマスへ寄せる
-function aim(p){
-  if(!effectOn() || !p || cell(p.x, p.y)) return p;
-  return closest(p, (gx, gy, visit) => visit(toast.x + (gx + .5) * G, toast.y + (gy + .5) * G));
-}
+// 効果中は、パンの外の点を一番近いパンのふちへ寄せる
+const aim = p => !effectOn() || !p || cell(p.x, p.y) ? p : edgeNear(p);
 function surface(level){
   const g = cup.geo;
   return {x: g.fx + (g.cx - g.fx) * level, y: g.fy + (g.cy - g.fy) * level, r: g.rIn * (g.bottom + (1 - g.bottom) * level)};
@@ -597,9 +601,10 @@ function drawCrumbs(){
 }
 function drawFloats(){
   ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = '#3a2a1c';
+  let size = 0;
   for(const f of floats){
     const s = TIER[f.tier];
-    ctx.font = `800 ${s.size}px "M PLUS Rounded 1c",sans-serif`;
+    if(s.size !== size){ size = s.size; ctx.font = `800 ${size}px "M PLUS Rounded 1c",sans-serif`; }
     ctx.globalAlpha = Math.max(0, Math.min(1, f.life * 2.5));
     ctx.strokeText(f.t, f.x, f.y);
     ctx.fillStyle = s.fill; ctx.fillText(f.t, f.x, f.y);
@@ -611,7 +616,7 @@ function drawJudge(){
   if(pv.width !== t.cv.width || pv.height !== t.cv.height){ pv.width = t.cv.width; pv.height = t.cv.height; }
   pctx.globalCompositeOperation = 'source-over';
   pctx.clearRect(0, 0, pv.width, pv.height);
-  trace(pctx, biteShape(p, j.dir), t.x, t.y);
+  trace(pctx, biteShape(p), t.x, t.y);
   pctx.fillStyle = j.ok ? 'rgba(60,210,90,.55)' : 'rgba(235,50,40,.55)'; pctx.fill();
   pctx.globalCompositeOperation = 'destination-in'; pctx.drawImage(t.cv, 0, 0);
   ctx.drawImage(pv, t.x, t.y);
