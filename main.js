@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-if(/^((mock|hub)\.torte3\.com|localhost|127\.0\.0\.1)$/.test(location.hostname) || /[?&]debug/.test(location.search)) document.body.classList.add('debug');
+if(new URLSearchParams(location.search).has('debug')) document.body.classList.add('debug');
 $('creditBtn').onclick = e => { e.preventDefault(); $('credit').classList.toggle('open'); };
 
 const W = 960, H = 720, PLATE = {x: W/2, y: H/2 + 10};
