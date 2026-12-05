@@ -1,11 +1,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
-if(/^(mock\.torte3\.com|localhost|127\.0\.0\.1)$/.test(location.hostname) || /[?&]debug/.test(location.search)) document.body.classList.add('debug');
+if(/^((mock|hub)\.torte3\.com|localhost|127\.0\.0\.1)$/.test(location.hostname) || /[?&]debug/.test(location.search)) document.body.classList.add('debug');
 $('creditBtn').onclick = e => { e.preventDefault(); $('credit').classList.toggle('open'); };
 
 const W = 960, H = 720, PLATE = {x: W/2, y: H/2 + 10};
 const G = 3, ISLAND_MAX = .01, APPEAR_MS = 320, GOAL = 1000;
-const TUNE = {R: 34, F: 78, tol: .03}, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const MOUTH_R = 34, FACE_R = 78, FACE_TOL = .03, DIRS = 48, DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const TAU = Math.PI * 2, rand = Math.random;
 
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
@@ -36,13 +36,13 @@ async function loadBreads(){
   bg = table;
   LUCKY = Object.keys(defs).filter(n => defs[n].lucky);
   for(const [name, {label}] of Object.entries(defs)) if(name !== 'toast') $('sBread').add(new Option(label, name));
-  await Promise.all(Object.entries(defs).map(async ([name, {layers, kcal, k}]) => {
-    if(!layers){ breads[name] = {name, cv: name === 'toast' ? base : await loadImg(name), kcal, k, tops: []}; return; }
+  await Promise.all(Object.entries(defs).map(async ([name, {label, layers, kcal, k}]) => {
+    if(!layers){ breads[name] = {name, label, cv: name === 'toast' ? base : await loadImg(name), kcal, k, tops: []}; return; }
     const imgs = await Promise.all(layers.map(([l]) => loadImg(l)));
     const c = canvas(imgs[0].width, imgs[0].height), g = c.getContext('2d');
     g.drawImage(base, (c.width - base.width) / 2, (c.height - base.height) / 2);
     for(const img of imgs) g.drawImage(img, 0, 0);
-    breads[name] = {name, cv: c, kcal, k, tops: imgs.map((img, i) => ({mask: toCanvas(img), kcal: layers[i][1]}))};
+    breads[name] = {name, label, cv: c, kcal, k, tops: imgs.map((img, i) => ({mask: toCanvas(img), kcal: layers[i][1]}))};
   }));
 }
 
@@ -106,7 +106,7 @@ function closest(p, pointsOf){
   return best;
 }
 
-const mouthR = () => TUNE.R * toast.bread.k * upVal('mouth');
+const mouthR = () => MOUTH_R * toast.bread.k * upVal('mouth');
 function biteShape(p, dir){
   const R = mouthR(), a = Math.atan2(dir.y, dir.x), ca = Math.cos(a), sa = Math.sin(a), pts = [];
   for(let i = 0; i < 96; i++){
@@ -126,14 +126,14 @@ function countIn(cx, cy, rad){
   return {hit, all};
 }
 function judge(p){
-  const F = TUNE.F, d = TUNE.R * .3 + F;
+  const F = FACE_R, d = MOUTH_R * .3 + F;
   let best = null;
   for(let i = 0; i < DIRS; i++){
     const a = i / DIRS * TAU, dir = {x: Math.cos(a), y: Math.sin(a)};
     const face = countIn(p.x + dir.x * d, p.y + dir.y * d, F), ov = face.hit / face.all;
     if(!best || ov < best.ov) best = {dir, ov};
   }
-  best.ok = (save.grit || best.ov <= TUNE.tol) && countIn(p.x, p.y, mouthR() * .92 - 2 * G).hit >= 2;
+  best.ok = (save.grit || best.ov <= FACE_TOL) && countIn(p.x, p.y, mouthR() * .92 - 2 * G).hit >= 2;
   return best;
 }
 // パンの上を押したら、一番近いパンのふちへ寄せる
@@ -250,7 +250,7 @@ addEventListener('pointerdown', () => {
 }, true);
 function play(name, rate = 1, len = 0, gain = .85){
   if(ac && !SND[name]) PENDING[name] = performance.now();
-  if(!ac || !SND[name] || !$('sSnd').checked) return;
+  if(!ac || !SND[name]) return;
   const s = ac.createBufferSource(), g = ac.createGain(), t = ac.currentTime;
   s.buffer = SND[name][rand() * SND[name].length | 0]; s.playbackRate.value = rate; g.gain.value = gain;
   s.connect(g).connect(master); s.start();
@@ -259,7 +259,7 @@ function play(name, rate = 1, len = 0, gain = .85){
 const playBite = rate => play('bite', rate);
 const playChin = () => play('chin', 1, 3);
 function playNotes(notes, step, len, tail = len){
-  if(!ac || !$('sSnd').checked) return;
+  if(!ac) return;
   notes.forEach((hz, i) => {
     const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * step, d = i === notes.length - 1 ? tail : len;
     o.type = 'triangle'; o.frequency.value = hz;
@@ -384,6 +384,11 @@ function drawSteam(){
     ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
   }
 }
+function coffeeStatus(){
+  if(!save.wake) return '置いていない';
+  if(effectOn()) return `効果中 残り${(save.coffeeEffect / 1000).toFixed(1)}秒`;
+  return coffeeFull() ? '満杯' : `注ぎ直し ${Math.round(save.coffeeLevel * 100)}%`;
+}
 function drawCoffee(){
   if(!cupReady()) return;
   drawCup();
@@ -486,7 +491,7 @@ function renderShop(){
   }
 }
 function updateHud(){
-  if(toast.total){ $('rest').textContent = (toast.rest / toast.total * 100).toFixed(1); $('cnt').textContent = toast.bites; }
+  if(toast.total){ $('rest').textContent = (toast.rest / toast.total * 100).toFixed(1); $('cnt').textContent = toast.bites; $('dBread').textContent = toast.bread.label; }
   $('kcal').textContent = fmt(save.kcal);
   $('eaten').textContent = fmt(save.eaten);
   if(save.eaten < GOAL){ $('clear').hidden = true; delete $('clear').dataset.on; }
@@ -556,26 +561,26 @@ function frame(){
   if(playing()) save.time += Math.min(1000, now - lastFrame);
   lastFrame = now;
   updateCoffee(now, dt); updateSteam(now, dt); updateParticles(dt);
+  if(document.body.classList.contains('debug')) $('dCoffee').textContent = coffeeStatus();
   ctx.setTransform(scale * dpr, 0, 0, scale * dpr, OX * scale * dpr, 0);
   if(bg) ctx.drawImage(bg, (W - bg.width) / 2, 0);
   if(toast.bread){
     if(save.eaten < GOAL) drawToast();
     drawCoffee();
     drawParticles();
-    if(mouse && !onCup(mouse) && $('sShow').checked) drawJudge();
+    if(mouse && !onCup(mouse)) drawJudge();
     cv.style.cursor = onCup(mouse) && coffeeFull() ? 'pointer' : 'crosshair';
   }
   requestAnimationFrame(frame);
 }
 
-for(const [id, key, toVal, unit] of [['sR', 'R', v => v, 'px'], ['sF', 'F', v => v, 'px'], ['sT', 'tol', v => v / 100, '%']]){
-  const el = $(id), set = () => { TUNE[key] = toVal(+el.value); $('v' + id.slice(1)).textContent = el.value + unit; };
-  el.addEventListener('input', set); set();
-}
 $('reset').onclick = $('sBread').onchange = () => toast.bread && resetToast();
 $('goalN').textContent = fmt(GOAL);
 $('near').onclick = () => { save.eaten = GOAL - 1; store(); updateHud(); };
 $('rich').onclick = () => { save.kcal += 10000; store(); updateHud(); };
+$('dMax').onclick = () => { for(const [key, u] of Object.entries(UPS)) save[key] = u.cost.length; store(); updateHud(); };
+$('dFill').onclick = () => { save.coffeeLevel = 1; save.coffeeEffect = 0; fullAt = performance.now(); store(); };
+$('dDrink').onclick = () => { save.coffeeLevel = 1; save.coffeeEffect = 0; drink(); };
 const restart = () => { Object.assign(save, FRESH); store(); toast.bread ? resetToast() : updateHud(); };
 $('again').onclick = restart;
 $('wipe').onclick = () => confirm('kcal と強化をすべて消して、最初からにしますか？') && restart();

@@ -11,15 +11,18 @@
 <body>
 <div id="wrap"><canvas id="cv"></canvas></div>
 <div id="panel">
-  <div>残り <b id="rest">100</b>%　かじった回数 <b id="cnt">0</b></div>
-  <label>口の幅 <input id="sR" type="range" min="18" max="60" value="34"><span id="vR"></span></label>
-  <label>顔の幅 <input id="sF" type="range" min="30" max="140" value="78"><span id="vF"></span></label>
-  <label>顔のめり込み許容 <input id="sT" type="range" min="0" max="20" value="3"><span id="vT"></span></label>
-  <label><span>パン</span><select id="sBread"><option value="">トースト（当たりあり）</option></select></label>
-  <label><span>判定を表示</span><input id="sShow" type="checkbox" checked></label>
-  <label><span>音</span><input id="sSnd" type="checkbox" checked></label>
-  <button id="reset">やり直す</button>
-  <button id="near">あと1枚にする</button>  <button id="rich">+10,000 kcal</button>
+  <h4>状態</h4>
+  <div class="row"><span>パン</span><b id="dBread"></b></div>
+  <div class="row"><span>残り</span><b><span id="rest">100</span>%</b></div>
+  <div class="row"><span>かじった回数</span><b id="cnt">0</b></div>
+  <div class="row"><span>コーヒー</span><b id="dCoffee"></b></div>
+  <h4>パン</h4>
+  <label><span>出すパン</span><select id="sBread"><option value="">トースト（当たりあり）</option></select></label>
+  <button id="reset">トーストを替える</button>
+  <h4>コーヒー</h4>
+  <button id="dFill">満杯にする</button><button id="dDrink">今すぐ飲む</button>
+  <h4>進み具合</h4>
+  <button id="rich">+10,000 kcal</button><button id="dMax">強化を全部最大</button><button id="near">あと1枚にする</button>
 </div>
 <div id="sheet">
   <div class="cap">カロリー</div>

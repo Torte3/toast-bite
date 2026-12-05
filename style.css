@@ -5,8 +5,10 @@ canvas{display:block;cursor:crosshair}
 #panel{position:absolute;top:10px;left:10px;background:rgba(30,22,15,.82);color:#f3e6d2;padding:10px 12px;border-radius:8px;font-size:13px;line-height:1.7;width:270px}
 body:not(.debug) #panel{display:none}
 #panel label{display:flex;justify-content:space-between;gap:6px;align-items:center}
-#panel input[type=range]{width:110px}
-#panel button{margin-top:6px;padding:3px 10px}
+#panel button{margin:4px 6px 0 0;padding:3px 10px}
+#panel h4{margin:10px 0 2px;font-size:11px;color:#c9b79c;border-bottom:1px solid rgba(243,230,210,.25)}
+#panel h4:first-child{margin-top:0}
+#panel .row{display:flex;justify-content:space-between}
 #sheet{position:absolute;z-index:5;top:16px;right:18px;width:300px;background:#fbf6ea;color:#3a2a1c;padding:18px 20px 24px;box-shadow:0 10px 24px rgba(0,0,0,.35);
   --edge:linear-gradient(#000,#000) top/100% calc(100% - 8px) no-repeat,radial-gradient(circle at 6px 8px,transparent 5px,#000 5.5px) bottom/12px 8px repeat-x;
   -webkit-mask:var(--edge);mask:var(--edge)}
