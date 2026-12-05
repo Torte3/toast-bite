@@ -174,7 +174,6 @@ function crumbShape(R, x, y){
 function drawCrumb(c2, c){
   c2.save(); c2.translate(c.x, c.y); c2.rotate(c.a);
   c2.beginPath(); for(const [px, py] of c.pts) c2.lineTo(px, py); c2.closePath();
-  c2.shadowColor = 'rgba(60,35,15,.4)'; c2.shadowBlur = 1.5; c2.shadowOffsetX = .8; c2.shadowOffsetY = 1;
   c2.fillStyle = c.c; c2.fill();
   c2.restore();
 }
@@ -199,7 +198,9 @@ function bite(p){
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for(const [x, y] of pts){ x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
   t.bites++; save.bites++;
-  regrid(x0 - t.x - 4, y0 - t.y - 4, x1 - t.x + 4, y1 - t.y + 4); eatIslands();
+  regrid(x0 - t.x - 4, y0 - t.y - 4, x1 - t.x + 4, y1 - t.y + 4);
+  const isl = eatIslands();
+  clearSpecks(Math.min(x0 - t.x, isl[0]) - 8, Math.min(y0 - t.y, isl[1]) - 8, Math.max(x1 - t.x, isl[2]) + 8, Math.max(y1 - t.y, isl[3]) + 8);
   const done = t.rest / t.total < upVal('bold') / 100;
   let k = 0, cells = 0;
   for(let i = 0; i < prev.length; i++) if(prev[i] && (!t.grid[i] || done)){ k += t.weight[i]; cells++; }
@@ -230,7 +231,7 @@ function eatIslands(){
     }
     comps.push(cells);
   }
-  const big = comps.reduce((a, b) => b.length > a.length ? b : a, []);
+  const big = comps.reduce((a, b) => b.length > a.length ? b : a, []), box = [Infinity, Infinity, -Infinity, -Infinity];
   for(const cells of comps){
     if(cells === big || cells.length >= t.total * ISLAND_MAX) continue;
     let cx = 0, cy = 0;
@@ -238,9 +239,35 @@ function eatIslands(){
       const x = i % t.gw, y = i / t.gw | 0;
       tctx.clearRect(x * G - 1, y * G - 1, G + 2, G + 2); t.grid[i] = 0; t.rest--; t.ver++;
       cx += x; cy += y;
+      box[0] = Math.min(box[0], x * G); box[1] = Math.min(box[1], y * G); box[2] = Math.max(box[2], x * G + G); box[3] = Math.max(box[3], y * G + G);
     }
     for(let n = 0; n < 6; n++) crumb(t.x + cx / cells.length * G, t.y + cy / cells.length * G, (rand() - .5) * 4, (rand() - .5) * 4);
   }
+  return box;
+}
+// 生きているマスにもその隣のマスにも入っていない画素（かじった跡の切れ端・離れ小島の消し残し）を消す
+function clearSpecks(x0, y0, x1, y1){
+  const t = toast, w = t.cv.width, h = t.cv.height;
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(w, Math.ceil(x1)); y1 = Math.min(h, Math.ceil(y1));
+  const rw = x1 - x0, rh = y1 - y0;
+  if(rw <= 0 || rh <= 0) return;
+  const img = tctx.getImageData(x0, y0, rw, rh), d = img.data;
+  const gx0 = Math.floor(x0 / G), gy0 = Math.floor(y0 / G), cw = Math.floor((x1 - 1) / G) - gx0 + 1, ch = Math.floor((y1 - 1) / G) - gy0 + 1;
+  const near = new Uint8Array(cw * ch);
+  for(let cy = 0; cy < ch; cy++) for(let cx = 0; cx < cw; cx++){
+    const gx = gx0 + cx, gy = gy0 + cy;
+    near[cy * cw + cx] = cellAt(gx - 1, gy - 1) | cellAt(gx, gy - 1) | cellAt(gx + 1, gy - 1) | cellAt(gx - 1, gy) | cellAt(gx, gy) | cellAt(gx + 1, gy) | cellAt(gx - 1, gy + 1) | cellAt(gx, gy + 1) | cellAt(gx + 1, gy + 1);
+  }
+  let changed = false;
+  for(let y = 0; y < rh; y++){
+    const row = (Math.floor((y + y0) / G) - gy0) * cw;
+    for(let x = 0; x < rw; x++){
+      const i = (y * rw + x) * 4 + 3;
+      if(!d[i] || near[row + Math.floor((x + x0) / G) - gx0]) continue;
+      d[i] = 0; changed = true;
+    }
+  }
+  if(changed) tctx.putImageData(img, x0, y0);
 }
 
 const VOL_KEY = 'toastBiteVolume';
@@ -561,11 +588,14 @@ function drawToast(){
   ctx.drawImage(t.cv, -t.cv.width / 2, -t.cv.height / 2);
   ctx.restore();
 }
-function drawParticles(){
+function drawCrumbs(){
   for(const c of crumbs){
     ctx.globalAlpha = Math.max(0, Math.min(1, c.life * 4));
     drawCrumb(ctx, c);
   }
+  ctx.globalAlpha = 1;
+}
+function drawFloats(){
   ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = '#3a2a1c';
   for(const f of floats){
     const s = TIER[f.tier];
@@ -595,9 +625,10 @@ function frame(){
   ctx.setTransform(scale * dpr, 0, 0, scale * dpr, OX * scale * dpr, 0);
   if(bg) ctx.drawImage(bg, (W - bg.width) / 2, 0);
   if(toast.bread){
+    drawCrumbs();
     if(save.eaten < GOAL) drawToast();
     drawCoffee();
-    drawParticles();
+    drawFloats();
     if(mouse && !onCup(mouse)) drawJudge();
     cv.style.cursor = onCup(mouse) && coffeeFull() ? 'pointer' : 'crosshair';
   }
